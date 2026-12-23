@@ -211,7 +211,7 @@ class DocumentIntelligence(
     }
 
     private fun splitIntoChunks(text: String, chunkSize: Int, overlap: Int): List<String> {
-        val clean = text.replace(Regex("\s+"), " ").trim()
+        val clean = text.replace(Regex("\\s+"), " ").trim()
         if (clean.isEmpty()) return emptyList()
         if (clean.length <= chunkSize) return listOf(clean)
         val out = mutableListOf<String>()
