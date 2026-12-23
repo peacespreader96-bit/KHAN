@@ -11,11 +11,11 @@ if(EXISTS "${LLAMA_DIR}/CMakeLists.txt")
     message(STATUS "KHAN AI: Using local llama.cpp at ${LLAMA_DIR}")
 else()
     include(FetchContent)
-    message(STATUS "KHAN AI: Fetching pinned llama.cpp release b4470")
+    message(STATUS "KHAN AI: Fetching pinned llama.cpp release b4200")
     FetchContent_Declare(
         llama_cpp
-        GIT_REPOSITORY https://github.com/ggerganov/llama.cpp.git
-        GIT_TAG        b4470
+        GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
+        GIT_TAG        b4200
         GIT_SHALLOW    TRUE
     )
     set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
