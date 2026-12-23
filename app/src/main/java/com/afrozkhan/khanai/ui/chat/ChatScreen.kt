@@ -3,7 +3,10 @@ package com.afrozkhan.khanai.ui.chat
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -138,6 +141,19 @@ fun ChatScreen(
                     }
                 }
             }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            container.voiceEngine.startListening(
+                onResult = { spoken -> inputText = if (inputText.isBlank()) spoken else "$inputText $spoken" },
+                onError = { err -> statusNotice = err }
+            )
+        } else {
+            statusNotice = "Microphone permission is required for voice input."
         }
     }
 
@@ -504,11 +520,17 @@ fun ChatScreen(
                 IconButton(onClick = {
                     if (isListening) {
                         container.voiceEngine.stopListening()
-                    } else {
+                    } else if (ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
                         container.voiceEngine.startListening(
                             onResult = { spoken -> inputText = if (inputText.isBlank()) spoken else "$inputText $spoken" },
                             onError = { err -> statusNotice = err }
                         )
+                    } else {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }) {
                     Icon(
