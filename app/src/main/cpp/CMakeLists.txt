@@ -4,18 +4,17 @@ project(khan_llama LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Pinned llama.cpp release tag (cloned into third_party/llama.cpp by GitHub Actions or FetchContent)
 set(LLAMA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp")
 
 if(EXISTS "${LLAMA_DIR}/CMakeLists.txt")
     message(STATUS "KHAN AI: Using local llama.cpp at ${LLAMA_DIR}")
 else()
     include(FetchContent)
-    message(STATUS "KHAN AI: Fetching pinned llama.cpp release b4200")
+    message(STATUS "KHAN AI: Fetching pinned llama.cpp release b11960")
     FetchContent_Declare(
         llama_cpp
         GIT_REPOSITORY https://github.com/ggml-org/llama.cpp.git
-        GIT_TAG        b4200
+        GIT_TAG        b11960
         GIT_SHALLOW    TRUE
     )
     set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -28,6 +27,9 @@ endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llama.cpp/CMakeLists.txt")
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
     add_subdirectory("${LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama_build")
 endif()
 
