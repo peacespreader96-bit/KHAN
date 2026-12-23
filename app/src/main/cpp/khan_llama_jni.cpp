@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -27,13 +28,21 @@ struct EngineState {
 
 EngineState g_engine;
 
+void android_llama_log_callback(ggml_log_level level, const char * text, void * /* user_data */) {
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        LOGE("%s", text);
+    } else if (level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_INFO) {
+        LOGI("%s", text);
+    }
+}
+
 void unload_locked() {
     if (g_engine.ctx != nullptr) {
         llama_free(g_engine.ctx);
         g_engine.ctx = nullptr;
     }
     if (g_engine.model != nullptr) {
-        llama_free_model(g_engine.model);
+        llama_model_free(g_engine.model);
         g_engine.model = nullptr;
     }
     g_engine.loaded_model_path.clear();
@@ -49,12 +58,12 @@ ggml_type parse_kv_type(int code) {
     }
 }
 
-std::string token_to_piece(const llama_model * model, llama_token token) {
+std::string token_to_piece(const llama_vocab * vocab, llama_token token) {
     char buf[256];
-    int n = llama_token_to_piece(model, token, buf, sizeof(buf), 0, true);
+    int n = llama_token_to_piece(vocab, token, buf, sizeof(buf), 0, true);
     if (n < 0) {
         std::vector<char> dyn(-n);
-        n = llama_token_to_piece(model, token, dyn.data(), static_cast<int>(dyn.size()), 0, true);
+        n = llama_token_to_piece(vocab, token, dyn.data(), static_cast<int>(dyn.size()), 0, true);
         if (n > 0) return std::string(dyn.data(), n);
         return "";
     }
@@ -92,6 +101,7 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeLoadModel(
     std::lock_guard<std::mutex> lock(g_engine.mutex);
 
     if (!g_engine.backend_initialized) {
+        llama_log_set(android_llama_log_callback, nullptr);
         llama_backend_init();
         g_engine.backend_initialized = true;
     }
@@ -109,7 +119,7 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeLoadModel(
     LOGI("Loading GGUF model: %s (gpu_layers=%d, mmap=%d, mlock=%d)",
          modelPath, nGpuLayers, useMmap ? 1 : 0, useMlock ? 1 : 0);
 
-    g_engine.model = llama_load_model_from_file(modelPath, mparams);
+    g_engine.model = llama_model_load_from_file(modelPath, mparams);
     if (g_engine.model == nullptr) {
         LOGE("Failed to load GGUF model: %s", modelPath);
         env->ReleaseStringUTFChars(jModelPath, modelPath);
@@ -123,11 +133,11 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeLoadModel(
     cparams.n_ubatch = static_cast<uint32_t>(nUbatch > 16 ? nUbatch : 256);
     cparams.n_threads = nThreads > 0 ? nThreads : 4;
     cparams.n_threads_batch = cparams.n_threads;
-    cparams.flash_attn = flashAttn;
+    cparams.flash_attn_type = flashAttn ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
     cparams.type_k = parse_kv_type(kvCacheTypeCode);
     cparams.type_v = parse_kv_type(kvCacheTypeCode);
 
-    g_engine.ctx = llama_new_context_with_model(g_engine.model, cparams);
+    g_engine.ctx = llama_init_from_model(g_engine.model, cparams);
     if (g_engine.ctx == nullptr) {
         LOGE("Failed to initialize llama context (n_ctx=%d)", nCtx);
         unload_locked();
@@ -185,8 +195,9 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
         return -1;
     }
 
+    const llama_vocab * vocab = llama_model_get_vocab(g_engine.model);
     g_engine.cancel_requested.store(false);
-    llama_kv_cache_clear(g_engine.ctx);
+    llama_memory_clear(llama_get_memory(g_engine.ctx), true);
 
     const char * promptCStr = env->GetStringUTFChars(jPrompt, nullptr);
     std::string prompt(promptCStr ? promptCStr : "");
@@ -195,7 +206,7 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
     const int n_ctx = static_cast<int>(llama_n_ctx(g_engine.ctx));
     std::vector<llama_token> tokens(prompt.size() + 32);
     int n_prompt_tokens = llama_tokenize(
-            g_engine.model,
+            vocab,
             prompt.c_str(),
             static_cast<int32_t>(prompt.size()),
             tokens.data(),
@@ -205,7 +216,7 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
     if (n_prompt_tokens < 0) {
         tokens.resize(-n_prompt_tokens);
         n_prompt_tokens = llama_tokenize(
-                g_engine.model,
+                vocab,
                 prompt.c_str(),
                 static_cast<int32_t>(prompt.size()),
                 tokens.data(),
@@ -219,7 +230,6 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
     tokens.resize(n_prompt_tokens);
 
     if (n_prompt_tokens >= n_ctx - 16) {
-        // Keep most recent context window safely within n_ctx
         int keep = n_ctx - 64;
         if (keep < 64) keep = 64;
         tokens.erase(tokens.begin(), tokens.end() - keep);
@@ -229,7 +239,6 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
     llama_batch batch = llama_batch_init(512, 0, 1);
     int n_past = 0;
 
-    // Prefill in chunks matching batch capacity
     for (int i = 0; i < n_prompt_tokens; i += 512) {
         if (g_engine.cancel_requested.load()) {
             llama_batch_free(batch);
@@ -252,19 +261,13 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
         n_past += chunk;
     }
 
-    // Configure sampler chain strictly from validated parameters
     llama_sampler_chain_params sparams = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sparams);
     llama_sampler_chain_add(smpl, llama_sampler_init_penalties(
-            llama_n_vocab(g_engine.model),
-            llama_token_eos(g_engine.model),
-            llama_token_nl(g_engine.model),
             64,
             repeatPenalty,
             freqPenalty,
-            presencePenalty,
-            false,
-            false));
+            presencePenalty));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(topP, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_min_p(minP, 1));
@@ -286,11 +289,11 @@ Java_com_afrozkhan_khanai_nativebridge_LlamaNative_nativeGenerate(
         llama_token next_token = llama_sampler_sample(smpl, g_engine.ctx, -1);
         llama_sampler_accept(smpl, next_token);
 
-        if (llama_token_is_eog(g_engine.model, next_token)) {
+        if (llama_vocab_is_eog(vocab, next_token)) {
             break;
         }
 
-        std::string piece = token_to_piece(g_engine.model, next_token);
+        std::string piece = token_to_piece(vocab, next_token);
         if (!piece.empty() && onTokenMethod != nullptr) {
             jstring jPiece = env->NewStringUTF(piece.c_str());
             jboolean keepGoing = env->CallBooleanMethod(callback, onTokenMethod, jPiece);
