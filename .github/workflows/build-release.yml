@@ -16,11 +16,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Checkout pinned llama.cpp
-        uses: actions/checkout@v4
-        with:
-          repository: ggerganov/llama.cpp
-          ref: b4470
-          path: app/src/main/cpp/third_party/llama.cpp
+        run: |
+          rm -rf app/src/main/cpp/third_party/llama.cpp
+          git clone --depth 1 --branch b4200 https://github.com/ggml-org/llama.cpp.git app/src/main/cpp/third_party/llama.cpp
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
